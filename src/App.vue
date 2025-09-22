@@ -19,12 +19,21 @@ import ExportDialog from './components/ExportDialog.vue'
 			<a href="https://github.com/JannisX11/dialogue-designer/" target="_blank" rel="noopener">Open Source under GPL-3.0</a>
 		</p>
 	</div>
+	<!-- GRAPH VIEW -->
+	<div v-else-if="page == 'graph-view'" :mobile_page="mobile_page">
+		<GraphView />
+	</div>
+	<!-- NORMAL VIEW -->
 	<div id="wrapper" v-else-if="page == 'editor'" :mobile_page="mobile_page">
 		<header>
 			<h1>DialogueDesigner</h1>
 			<div class="tool" @click="importFile()">
 				<FolderOpen :size="22" />
 				Import
+			</div>
+			<div class="tool" @click="openGraphView()">
+				<GitFork :size="22"/>
+				Graph View
 			</div>
 			<div class="tool" @click="newFile()">
 				<FilePlus :size="22" />
@@ -133,43 +142,81 @@ import ExportDialog from './components/ExportDialog.vue'
 import './scripts/keybindings'
 import { vDraggable  } from 'vue-draggable-plus'
 import { Scene } from './scripts/scene';
-import { Project } from './scripts/project'
-import { Plus, Copy, Trash, MessageSquare, Save, FolderOpen, FilePenLine, FilePlus, List, MessageSquareCode } from 'lucide-vue-next'
+import { Plus, Copy, Trash, MessageSquare, Save, FolderOpen, FilePenLine, FilePlus, List, MessageSquareCode, GitFork } from 'lucide-vue-next'
 import {nextTick, reactive} from 'vue'
 import { selectFileToImport, resetProject, OnImport } from './scripts/import'
 import { exportDialogueFile } from './scripts/export'
 import { importLangFile, LangFile } from './scripts/lang_file';
 import { addKeybinding } from './scripts/keybindings'
-
-let reactive_project = reactive(Project);
-Scene.all = reactive(Scene.all);
-LangFile.all = reactive(LangFile.all);
+import { useSceneStore } from './stores/scenes'
+import GraphView from './pages/GraphView.vue'
+import { mapWritableState } from 'pinia'
+import { useAppStateStore } from './stores/appState'
+import { useLanguageFileStore } from './stores/languageStore'
 
 let simulate_close_timeout;
 
 export default {
+	computed: {
+    	sceneStore() {
+			return useSceneStore()
+		},
+		languageFileStore() {
+			return useLanguageFileStore()
+		},
+		...mapWritableState( useAppStateStore, {
+			project: "project",
+			page: "currentPage",
+			main_tab: "mainTab",
+			mobile_page: "mobilePage",
+			saved: "saved",
+			renaming_scene: "renamingScene",
+			simulate_closing: "simulateClosing",
+		}),
+		
+		scenes() {
+			return this.sceneStore.getAllScenes()
+		},
+		languages() {
+			return this.project.languages
+		},
+		lang_files() {
+			return this.languageFileStore.getAllLanguageFiles()
+		},
+		selected_lang_file: {
+			get() {
+				const store = useLanguageFileStore()
+				return store.getSelectedLanguageFile()
+			},
+			set(languageFile) {
+				const store = useLanguageFileStore()
+				store.selectLanguageFile(languageFile)
+			}
+		},
+		selected_scene: {
+			get() {
+				const store = useSceneStore()
+				return store.getSelectedScene().value
+			},
+			set(scene) {
+				useSceneStore().selectScene(scene)
+			}
+		},
+		last_scene: {
+			get() {
+				const store = useSceneStore()
+				return store.getLastSelectedScene()
+			},
+			set(scene) {
+				useSceneStore().setLastSelectedScene(scene)
+			}
+		}
+	},
 	components: {
 		SceneEditor,
 		LocalizationEditor,
 		ExportDialog,
 		Plus, Copy, Trash, MessageSquare, Save, FolderOpen, FilePenLine, FilePlus, List, MessageSquareCode
-	},
-	data() {
-		return {
-			scenes: Scene.all,
-			lang_files: LangFile.all,
-			project: reactive_project,
-			saved: false,
-			selected_scene: null,
-			last_scene: null,
-			renaming_scene: false,
-			simulate_closing: false,
-			page: 'start',
-			main_tab: 'scene',
-			languages: Project.languages,
-			selected_lang_file: null,
-			mobile_page: 'sidebar'
-		}
 	},
 	methods: {
 		newFile() {
@@ -183,9 +230,12 @@ export default {
 				this.afterFileImported();
 			})
 		},
+		openGraphView() {
+			this.page = 'graph-view';
+		},
 		afterFileImported() {
 			this.page = 'editor';
-			if (Scene.all.find(scene => scene.hasTranslations())) {
+			if (this.scenes.find(scene => scene.hasTranslations())) {
 				this.$refs.autoload_lang_dialog.showModal();
 			}
 		},
@@ -214,7 +264,11 @@ export default {
 			this.$refs.export_dialog.open();
 		},
 		addScene() {
-			let scene = new Scene();
+			// Get a valid id then add the scene to the store
+			const sceneId = this.sceneStore.getUniqueId("scene")
+			let scene = new Scene(sceneId);
+			this.sceneStore.addScene(scene)
+
 			this.selectScene(scene);
 			nextTick(() => {
 				if (this.$refs.scene_editor) {
@@ -223,13 +277,17 @@ export default {
 			})
 		},
 		duplicateScene() {
-			let scene = new Scene().copy(this.selected_scene);
-			this.selectScene(scene);
+			const sceneId = this.sceneStore.getUniqueId(this.selected_scene.id);
+			const duplicateScene = Scene.copy(this.selected_scene);
+			duplicateScene.id = sceneId
+			this.sceneStore.addScene(duplicateScene)
+			this.selectScene(duplicateScene);
 		},
 		deleteScene() {
-			let index = Scene.all.indexOf(this.selected_scene);
-			Scene.all.splice(index, 1);
-			this.selectScene(Scene.all[Math.min(index, Scene.all.length-1)]);
+			const sceneToDelete = this.selected_scene
+			this.sceneStore.removeScene(sceneToDelete)
+			const newSelectedScene = this.sceneStore.getLastExistingScene(sceneToDelete)
+			this.selectScene(newSelectedScene)
 		},
 		selectScene(scene) {
 			this.last_scene = this.selected_scene;
@@ -239,7 +297,7 @@ export default {
 			this.mobile_page = 'editor';
 		},
 		reopenLastScene() {
-			if (this.last_scene && Scene.all.includes(this.last_scene)) {
+			if (this.last_scene && this.scenes.includes(this.last_scene)) {
 				this.selectScene(this.last_scene);
 			}
 		},
@@ -253,8 +311,11 @@ export default {
 			}, 460);
 		},
 		addLanguage() {
-			let lf = new LangFile('en_US').setUniqueID();
-			this.openLangFile(lf);
+			const langFile = new LangFile('en_US');
+			const uniqueId = this.languageFileStore.getUniqueId(langFile)
+			langFile.id = uniqueId
+			this.languageFileStore.addLanguageFile(langFile)
+			this.openLangFile(langFile);
 		},
 		importLanguage() {
 			importLangFile().then(lang_file => {
@@ -263,18 +324,18 @@ export default {
 		},
 		duplicateLanguage() {
 			let source = this.selected_lang_file;
-			let lf = new LangFile(source.id, source.content).copy(source);
-			this.openLangFile(lf);
+			const newLangFile = LangFile.copy(source)
+			this.languageFileStore.addLanguageFile(newLangFile)
+			this.openLangFile(langFile);
 		},
 		deleteLanguage() {
 			let selected = this.selected_lang_file;
 			if (selected.content.length < 5 || confirm('Do you really want to delete this lang file')) {
-				LangFile.all.splice(LangFile.indexOf(selected), 1);
+				this.lang_files.splice(LangFile.indexOf(selected), 1);
 			}
 		},
 		selectLangFile(lf) {
 			this.selected_lang_file = lf;
-			LangFile.selected = lf;
 			let old_scene = this.selected_scene;
 			this.selected_scene = null;
 			nextTick(() => {
@@ -287,7 +348,6 @@ export default {
 		openLangFile(lf) {
 			this.selected_scene = null;
 			this.selected_lang_file = lf;
-			LangFile.selected = lf;
 			this.mobile_page = 'editor';
 		}
 	},
